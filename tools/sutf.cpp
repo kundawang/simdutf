@@ -111,73 +111,88 @@ void CommandLine::run() {
     std::FILE *fp = std::fopen(output_file.string().c_str(), "wb");
     SIMDUTF_POP_DISABLE_WARNINGS
     if (fp == NULL) {
-      printf("Could not open %s\n", output_file.string().c_str());
+      fprintf(stderr, "Could not open %s\n", output_file.string().c_str());
+      had_failure = true;
       return;
     }
     run_procedure(fp);
     if (fclose(fp) != 0) {
-      printf("Failed to close %s\n", output_file.string().c_str());
+      fprintf(stderr, "Failed to close %s\n", output_file.string().c_str());
+      had_failure = true;
     }
   }
 }
 
+namespace {
+// Convert one chunk of `units` code units with `with_errors`. On success the
+// whole output is written and true is returned. On failure, only the whole
+// characters preceding the error position are published (never half a
+// character), the failing file is reported and abandoned, and false is
+// returned so the caller can drop the rest of the failed file's bytes.
+template <typename IN, typename OUT, typename F1, typename F2>
+bool convert_chunk(CommandLine &cmd, const IN *in, size_t units, OUT *out,
+                   F1 with_errors, F2 plain, std::FILE *fpout) {
+  const simdutf::result res = with_errors(in, units, out);
+  if (res.error == simdutf::SUCCESS) {
+    cmd.write_to_file_descriptor(fpout, reinterpret_cast<const char *>(out),
+                                 res.count * sizeof(OUT));
+    return true;
+  }
+  // res.count is the input position of the first invalid code unit: emit
+  // only the complete characters that precede it.
+  const size_t prefix = plain(in, res.count, out);
+  cmd.write_to_file_descriptor(fpout, reinterpret_cast<const char *>(out),
+                               prefix * sizeof(OUT));
+  fprintf(stderr, "Could not convert %s\n", cmd.current_path.string().c_str());
+  cmd.abandon_current_file();
+  return false;
+}
+} // namespace
+
 void CommandLine::run_procedure(std::FILE *fpout) {
   if (from_encoding == "UTF-8") {
     if (to_encoding == "UTF-16LE" || to_encoding == "UTF-16") {
-      auto proc = [this, &fpout](size_t size) {
-        if (!(input_files.empty())) {
+      auto proc = [this, &fpout](size_t input_size) {
+        size_t size = input_size;
+        if (current_file != NULL) {
+          // More of this file follows: hold back the trailing incomplete
+          // UTF-8 sequence for the next chunk.
           size = find_last_leading_byte(size);
         }
-        size_t len = simdutf::convert_utf8_to_utf16le(
-            reinterpret_cast<const char *>(input_data.data()), size,
-            reinterpret_cast<char16_t *>(output_buffer.data()));
-        if (len == 0 && size != 0) {
-          printf("Could not convert %s\n",
-                 input_files.front().string().c_str());
-          input_files.pop();
-        } else {
-          write_to_file_descriptor(fpout, output_buffer.data(),
-                                   len * sizeof(char16_t));
-        }
-        return size;
+        const bool ok = convert_chunk(
+            *this, reinterpret_cast<const char *>(input_data.data()), size,
+            reinterpret_cast<char16_t *>(output_buffer.data()),
+            simdutf::convert_utf8_to_utf16le_with_errors,
+            simdutf::convert_utf8_to_utf16le, fpout);
+        return ok ? size : input_size;
       };
       run_simdutf_procedure(proc);
     } else if (to_encoding == "UTF-16BE") {
-      auto proc = [this, &fpout](size_t size) {
-        if (!(input_files.empty())) {
+      auto proc = [this, &fpout](size_t input_size) {
+        size_t size = input_size;
+        if (current_file != NULL) {
           size = find_last_leading_byte(size);
         }
-        size_t len = simdutf::convert_utf8_to_utf16be(
-            reinterpret_cast<const char *>(input_data.data()), size,
-            reinterpret_cast<char16_t *>(output_buffer.data()));
-        if (len == 0 && size != 0) {
-          printf("Could not convert %s\n",
-                 input_files.front().string().c_str());
-          input_files.pop();
-        } else {
-          write_to_file_descriptor(fpout, output_buffer.data(),
-                                   len * sizeof(char16_t));
-        }
-        return size;
+        const bool ok = convert_chunk(
+            *this, reinterpret_cast<const char *>(input_data.data()), size,
+            reinterpret_cast<char16_t *>(output_buffer.data()),
+            simdutf::convert_utf8_to_utf16be_with_errors,
+            simdutf::convert_utf8_to_utf16be, fpout);
+        return ok ? size : input_size;
       };
       run_simdutf_procedure(proc);
     } else if (to_encoding == "UTF-32LE" || to_encoding == "UTF-32") {
-      auto proc = [this, &fpout](size_t size) {
-        if (!(input_files.empty())) {
+      auto proc = [this, &fpout](size_t input_size) {
+        size_t size = input_size;
+        if (current_file != NULL) {
           size = find_last_leading_byte(size);
         }
-        size_t len = simdutf::convert_utf8_to_utf32(
-            reinterpret_cast<const char *>(input_data.data()), size,
-            reinterpret_cast<char32_t *>(output_buffer.data()));
-        if (len == 0 && size != 0) {
-          printf("Could not convert %s\n",
-                 input_files.front().string().c_str());
-          input_files.pop();
-        } else {
-          write_to_file_descriptor(fpout, output_buffer.data(),
-                                   len * sizeof(char32_t));
-        }
-        return size;
+        const bool ok = convert_chunk(
+            *this, reinterpret_cast<const char *>(input_data.data()), size,
+            reinterpret_cast<char32_t *>(output_buffer.data()),
+            simdutf::convert_utf8_to_utf32_with_errors,
+            simdutf::convert_utf8_to_utf32, fpout);
+        return ok ? size : input_size;
       };
       run_simdutf_procedure(proc);
     } else {
@@ -185,24 +200,20 @@ void CommandLine::run_procedure(std::FILE *fpout) {
     }
   } else if (from_encoding == "UTF-16LE" || from_encoding == "UTF-16") {
     if (to_encoding == "UTF-8") {
-      auto proc = [this, &fpout](size_t size_bytes) {
-        if (!(input_files.empty()) &&
+      auto proc = [this, &fpout](size_t input_size) {
+        size_t size_bytes = input_size;
+        if (current_file != NULL &&
             (input_data[size_bytes - 1] & 0xfc) == 0xd8) {
+          // More of this file follows: hold back a trailing high surrogate
+          // (half a pair) so it can complete in the next chunk.
           size_bytes -= 2;
-        } // Check if last word is a high surrogate
-        const size_t size = size_bytes / 2;
-        size_t len = simdutf::convert_utf16le_to_utf8(
-            reinterpret_cast<const char16_t *>(input_data.data()), size,
-            output_buffer.data());
-        if (len == 0 && size != 0) {
-          printf("Could not convert %s\n",
-                 input_files.front().string().c_str());
-          input_files.pop();
-        } else {
-          write_to_file_descriptor(fpout, output_buffer.data(),
-                                   len * sizeof(char));
         }
-        return size_bytes;
+        const size_t size = size_bytes / 2;
+        const bool ok = convert_chunk(
+            *this, reinterpret_cast<const char16_t *>(input_data.data()), size,
+            output_buffer.data(), simdutf::convert_utf16le_to_utf8_with_errors,
+            simdutf::convert_utf16le_to_utf8, fpout);
+        return ok ? size_bytes : input_size;
       };
       run_simdutf_procedure(proc);
     } else if (to_encoding == "UTF-16BE") {
@@ -211,29 +222,25 @@ void CommandLine::run_procedure(std::FILE *fpout) {
         simdutf::change_endianness_utf16(
             reinterpret_cast<const char16_t *>(input_data.data()), size,
             reinterpret_cast<char16_t *>(output_buffer.data()));
-        write_to_file_descriptor(fpout, output_buffer.data(), size);
+        write_to_file_descriptor(fpout, output_buffer.data(),
+                                 size * sizeof(char16_t));
         return size_bytes;
       };
       run_simdutf_procedure(proc);
     } else if (to_encoding == "UTF-32LE" || to_encoding == "UTF-32") {
-      auto proc = [this, &fpout](size_t size_bytes) {
-        if (!(input_files.empty()) &&
+      auto proc = [this, &fpout](size_t input_size) {
+        size_t size_bytes = input_size;
+        if (current_file != NULL &&
             (input_data[size_bytes - 1] & 0xfc) == 0xd8) {
           size_bytes -= 2;
         } // Check if last word is a high surrogate
         const size_t size = size_bytes / 2;
-        size_t len = simdutf::convert_utf16le_to_utf32(
-            reinterpret_cast<const char16_t *>(input_data.data()), size,
-            reinterpret_cast<char32_t *>(output_buffer.data()));
-        if (len == 0 && size != 0) {
-          printf("Could not convert %s\n",
-                 input_files.front().string().c_str());
-          input_files.pop();
-        } else {
-          write_to_file_descriptor(fpout, output_buffer.data(),
-                                   len * sizeof(char32_t));
-        }
-        return size_bytes;
+        const bool ok = convert_chunk(
+            *this, reinterpret_cast<const char16_t *>(input_data.data()), size,
+            reinterpret_cast<char32_t *>(output_buffer.data()),
+            simdutf::convert_utf16le_to_utf32_with_errors,
+            simdutf::convert_utf16le_to_utf32, fpout);
+        return ok ? size_bytes : input_size;
       };
       run_simdutf_procedure(proc);
     } else {
@@ -241,24 +248,20 @@ void CommandLine::run_procedure(std::FILE *fpout) {
     }
   } else if (from_encoding == "UTF-16BE") {
     if (to_encoding == "UTF-8") {
-      auto proc = [this, &fpout](size_t size_bytes) {
-        if ((input_files.empty()) &&
+      auto proc = [this, &fpout](size_t input_size) {
+        size_t size_bytes = input_size;
+        if (current_file != NULL &&
             (input_data[size_bytes - 2] & 0xfc) == 0xd8) {
+          // More of this file follows: hold back a trailing high surrogate
+          // (half a pair) so it can complete in the next chunk.
           size_bytes -= 2;
-        } // Check if last word is a high surrogate
-        const size_t size = size_bytes / 2;
-        size_t len = simdutf::convert_utf16be_to_utf8(
-            reinterpret_cast<const char16_t *>(input_data.data()), size,
-            output_buffer.data());
-        if (len == 0 && size != 0) {
-          printf("Could not convert %s\n",
-                 input_files.front().string().c_str());
-          input_files.pop();
-        } else {
-          write_to_file_descriptor(fpout, output_buffer.data(),
-                                   len * sizeof(char));
         }
-        return size_bytes;
+        const size_t size = size_bytes / 2;
+        const bool ok = convert_chunk(
+            *this, reinterpret_cast<const char16_t *>(input_data.data()), size,
+            output_buffer.data(), simdutf::convert_utf16be_to_utf8_with_errors,
+            simdutf::convert_utf16be_to_utf8, fpout);
+        return ok ? size_bytes : input_size;
       };
       run_simdutf_procedure(proc);
     } else if (to_encoding == "UTF-16LE" || to_encoding == "UTF-16") {
@@ -267,29 +270,25 @@ void CommandLine::run_procedure(std::FILE *fpout) {
         simdutf::change_endianness_utf16(
             reinterpret_cast<const char16_t *>(input_data.data()), size,
             reinterpret_cast<char16_t *>(output_buffer.data()));
-        write_to_file_descriptor(fpout, output_buffer.data(), size);
+        write_to_file_descriptor(fpout, output_buffer.data(),
+                                 size * sizeof(char16_t));
         return size_bytes;
       };
       run_simdutf_procedure(proc);
     } else if (to_encoding == "UTF-32LE" || to_encoding == "UTF-32") {
-      auto proc = [this, &fpout](size_t size_bytes) {
-        if (!(input_files.empty()) &&
+      auto proc = [this, &fpout](size_t input_size) {
+        size_t size_bytes = input_size;
+        if (current_file != NULL &&
             (input_data[size_bytes - 2] & 0xfc) == 0xd8) {
           size_bytes -= 2;
         } // Check if last word is a high surrogate
         const size_t size = size_bytes / 2;
-        size_t len = simdutf::convert_utf16be_to_utf32(
-            reinterpret_cast<const char16_t *>(input_data.data()), size,
-            reinterpret_cast<char32_t *>(output_buffer.data()));
-        if (len == 0 && size != 0) {
-          printf("Could not convert %s\n",
-                 input_files.front().string().c_str());
-          input_files.pop();
-        } else {
-          write_to_file_descriptor(fpout, output_buffer.data(),
-                                   len * sizeof(char32_t));
-        }
-        return size_bytes;
+        const bool ok = convert_chunk(
+            *this, reinterpret_cast<const char16_t *>(input_data.data()), size,
+            reinterpret_cast<char32_t *>(output_buffer.data()),
+            simdutf::convert_utf16be_to_utf32_with_errors,
+            simdutf::convert_utf16be_to_utf32, fpout);
+        return ok ? size_bytes : input_size;
       };
       run_simdutf_procedure(proc);
     } else {
@@ -297,54 +296,38 @@ void CommandLine::run_procedure(std::FILE *fpout) {
     }
   } else if (from_encoding == "UTF-32LE" || from_encoding == "UTF-32") {
     if (to_encoding == "UTF-8") {
-      auto proc = [this, &fpout](size_t size_bytes) {
+      auto proc = [this, &fpout](size_t input_size) {
+        const size_t size_bytes = input_size;
         const size_t size = size_bytes / 4;
-        size_t len = simdutf::convert_utf32_to_utf8(
-            reinterpret_cast<const char32_t *>(input_data.data()), size,
-            output_buffer.data());
-        if (len == 0 && size != 0) {
-          printf("Could not convert %s\n",
-                 input_files.front().string().c_str());
-          input_files.pop();
-        } else {
-          write_to_file_descriptor(fpout, output_buffer.data(),
-                                   len * sizeof(char));
-        }
-        return size_bytes;
+        const bool ok = convert_chunk(
+            *this, reinterpret_cast<const char32_t *>(input_data.data()), size,
+            output_buffer.data(), simdutf::convert_utf32_to_utf8_with_errors,
+            simdutf::convert_utf32_to_utf8, fpout);
+        return ok ? size_bytes : input_size;
       };
       run_simdutf_procedure(proc);
     } else if (to_encoding == "UTF-16LE" || to_encoding == "UTF-16") {
-      auto proc = [this, &fpout](size_t size_bytes) {
+      auto proc = [this, &fpout](size_t input_size) {
+        const size_t size_bytes = input_size;
         const size_t size = size_bytes / 4;
-        size_t len = simdutf::convert_utf32_to_utf16le(
-            reinterpret_cast<const char32_t *>(input_data.data()), size,
-            reinterpret_cast<char16_t *>(output_buffer.data()));
-        if (len == 0 && size != 0) {
-          printf("Could not convert %s\n",
-                 input_files.front().string().c_str());
-          input_files.pop();
-        } else {
-          write_to_file_descriptor(fpout, output_buffer.data(),
-                                   len * sizeof(char16_t));
-        }
-        return size_bytes;
+        const bool ok = convert_chunk(
+            *this, reinterpret_cast<const char32_t *>(input_data.data()), size,
+            reinterpret_cast<char16_t *>(output_buffer.data()),
+            simdutf::convert_utf32_to_utf16le_with_errors,
+            simdutf::convert_utf32_to_utf16le, fpout);
+        return ok ? size_bytes : input_size;
       };
       run_simdutf_procedure(proc);
     } else if (to_encoding == "UTF-16BE") {
-      auto proc = [this, &fpout](size_t size_bytes) {
+      auto proc = [this, &fpout](size_t input_size) {
+        const size_t size_bytes = input_size;
         const size_t size = size_bytes / 4;
-        size_t len = simdutf::convert_utf32_to_utf16be(
-            reinterpret_cast<const char32_t *>(input_data.data()), size,
-            reinterpret_cast<char16_t *>(output_buffer.data()));
-        if (len == 0 && size != 0) {
-          printf("Could not convert %s\n",
-                 input_files.front().string().c_str());
-          input_files.pop();
-        } else {
-          write_to_file_descriptor(fpout, output_buffer.data(),
-                                   len * sizeof(char16_t));
-        }
-        return size_bytes;
+        const bool ok = convert_chunk(
+            *this, reinterpret_cast<const char32_t *>(input_data.data()), size,
+            reinterpret_cast<char16_t *>(output_buffer.data()),
+            simdutf::convert_utf32_to_utf16be_with_errors,
+            simdutf::convert_utf32_to_utf16be, fpout);
+        return ok ? size_bytes : input_size;
       };
       run_simdutf_procedure(proc);
     } else {
@@ -353,6 +336,30 @@ void CommandLine::run_procedure(std::FILE *fpout) {
   } else {
     iconv_fallback(fpout);
   }
+}
+
+// Abandon the file currently being converted after an error: close its
+// handle and drop it from the queue so that the next input starts from a
+// clean boundary, with no residue from the failed file. When the handle is
+// already closed, the file was removed from the queue at end-of-file and
+// there is nothing to drop.
+void CommandLine::abandon_current_file() {
+  if (current_file != NULL) {
+    std::fclose(current_file);
+    current_file = NULL;
+    // current_file is always the handle of input_files.front().
+    input_files.pop();
+  }
+  had_failure = true;
+}
+
+// Drop input_files.front() after a load failure. load_chunk has already
+// closed its handle (or never opened it), so only the queue entry remains.
+void CommandLine::drop_failed_load() {
+  if (!input_files.empty()) {
+    input_files.pop();
+  }
+  had_failure = true;
 }
 
 // PROCEDURE takes as parameter the number of bytes to consume in input_data
@@ -364,8 +371,11 @@ void CommandLine::run_simdutf_procedure(PROCEDURE proc) {
   while (!(input_files.empty())) {
     size_t input_size = leftovers;
     if (!load_chunk(&input_size)) {
-      printf("Could not load %s\n", input_files.front().string().c_str());
-      input_files.pop();
+      const std::string name = !input_files.empty()
+                                   ? input_files.front().string()
+                                   : current_path.string();
+      fprintf(stderr, "Could not load %s\n", name.c_str());
+      drop_failed_load();
       continue;
     }
     leftovers = input_size - proc(input_size);
@@ -382,14 +392,18 @@ void CommandLine::iconv_fallback(std::FILE *fpout) {
   if (cv == (iconv_t)(-1)) {
     fprintf(stderr, "[iconv] cannot initialize %s to %s converter\n",
             from_encoding.c_str(), to_encoding.c_str());
+    had_failure = true;
     return;
   }
   size_t leftovers{0};
   while (!(input_files.empty())) {
     size_t input_size{leftovers};
     if (!load_chunk(&input_size)) {
-      printf("Could not load %s\n", input_files.front().string().c_str());
-      input_files.pop();
+      const std::string name = !input_files.empty()
+                                   ? input_files.front().string()
+                                   : current_path.string();
+      fprintf(stderr, "Could not load %s\n", name.c_str());
+      drop_failed_load();
       continue;
     }
     size_t inbytes = input_size;
@@ -414,6 +428,7 @@ void CommandLine::iconv_fallback(std::FILE *fpout) {
         }
       } else {
         fprintf(stderr, "[iconv] Error iconv.\n");
+        had_failure = true;
         return;
       }
     } else {
@@ -429,6 +444,7 @@ void CommandLine::iconv_fallback(std::FILE *fpout) {
           "Conversion from %s to %s is not supported by the simdutf library "
           "and iconv is not available.\n",
           from_encoding.c_str(), to_encoding.c_str());
+  had_failure = true;
   show_formats();
 #endif
 }
@@ -445,13 +461,19 @@ bool CommandLine::write_to_file_descriptor(std::FILE *fp, const char *data,
   return true;
 }
 
-// Loads a chunk of data (CHUNK_SIZE bytes). *input_size is the current input
-// size and is updated to the new input size after.
+// Loads a chunk of data (up to CHUNK_SIZE bytes) from the current input
+// file. *input_size is the current input size and is updated to the new
+// input size after. A chunk never mixes bytes from different files: reading
+// stops at end of file so that conversion state (e.g. a held-back surrogate)
+// never leaks from one input into the next.
 bool CommandLine::load_chunk(size_t *input_size) {
   size_t count = CHUNK_SIZE - *input_size;
   while (count > 0) {
     // Open a file if no file is opened
     if (current_file == NULL) {
+      if (input_files.empty()) {
+        break; // no more input
+      }
       SIMDUTF_PUSH_DISABLE_WARNINGS
       SIMDUTF_DISABLE_DEPRECATED_WARNING // Disable CRT_SECURE warning on MSVC:
                                          // manually verified this is safe
@@ -461,12 +483,17 @@ bool CommandLine::load_chunk(size_t *input_size) {
       if (current_file == NULL) {
         return false;
       }
+      current_path = input_files.front();
     }
 
     // Try to read 'count' bytes
     size_t bytes_read =
         std::fread(input_data.data() + *input_size, 1, count, current_file);
     if (std::ferror(current_file)) {
+      // The handle is no longer usable: drop it so the next input does not
+      // inherit a broken stream.
+      std::fclose(current_file);
+      current_file = NULL;
       return false;
     }
 
@@ -475,14 +502,17 @@ bool CommandLine::load_chunk(size_t *input_size) {
     *input_size +=
         bytes_read; // input_size should never exceed count initial value
     if (std::feof(current_file)) { // Check if current_file is done
-      if (std::fclose(current_file) != 0) {
+      // The handle is invalid after fclose, success or not: clear it so no
+      // stale stream leaks into the next input.
+      const bool close_ok = (std::fclose(current_file) == 0);
+      current_file = NULL;
+      if (!close_ok) {
         return false;
       }
       input_files.pop();
-      current_file = NULL;
-      if (input_files.empty()) {
-        break;
-      }
+      // One file per chunk: do not merge the next file's bytes into this
+      // chunk, so a failure here cannot corrupt the next input.
+      break;
     }
   }
   return true;
@@ -547,7 +577,9 @@ int main(int argc, char *argv[]) {
   try {
     CommandLine cmdline = parse_and_validate_arguments(argc, argv);
     cmdline.run();
-    return EXIT_SUCCESS;
+    // Every run ends with a discernible state: success only if every input
+    // was loaded and converted without error.
+    return cmdline.had_failure ? EXIT_FAILURE : EXIT_SUCCESS;
   } catch (const std::exception &e) {
     printf("%s\n", e.what());
     CommandLine::show_help();
