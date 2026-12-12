@@ -211,6 +211,7 @@ concept indexes_into_uint32 = requires(InputPtr p) {
 #include <simdutf/scalar/utf32_to_utf8/utf32_to_utf8.h>
 #include <simdutf/scalar/utf32_to_utf8/valid_utf32_to_utf8.h>
 #include <simdutf/scalar/utf8.h>
+#include <simdutf/scalar/utf8_streaming_validator.h>
 #include <simdutf/scalar/utf8_to_latin1/utf8_to_latin1.h>
 #include <simdutf/scalar/utf8_to_latin1/valid_utf8_to_latin1.h>
 #include <simdutf/scalar/utf8_to_utf16/utf8_to_utf16.h>
@@ -388,6 +389,48 @@ validate_utf8_with_counts(
 }
   #endif // SIMDUTF_SPAN
 #endif   // SIMDUTF_FEATURE_UTF8
+
+#if SIMDUTF_FEATURE_UTF8
+/**
+ * Bounded, resumable UTF-8 validator for chunked (streaming) input.
+ *
+ * The one-shot validate_utf8 functions require the whole input to be present
+ * at once: validating a stream chunk by chunk on top of them forces the caller
+ * to buffer every byte until the stream ends, so peak memory grows linearly
+ * with the stream length. This validator instead keeps only the progress of
+ * the single multibyte sequence that straddles a chunk boundary. A UTF-8
+ * sequence is at most four bytes long, so at most three continuation bytes are
+ * ever held uncommitted (see max_pending_bytes), independently of the total
+ * number of bytes fed in. The validator is a fixed-size, heap-free value type.
+ *
+ * Usage:
+ * @code
+ *   simdutf::utf8_streaming_validator validator;
+ *   for (each chunk) {
+ *     simdutf::result r = validator.validate_chunk(chunk, chunk_size);
+ *     if (r.is_err()) {
+ *       // r.error locates the failure; r.count is its absolute byte offset
+ *       // in the stream. The failing and following bytes were not consumed.
+ *       validator.reset(); // next stream starts from a clean boundary
+ *       break;
+ *     }
+ *   }
+ *   simdutf::result final = validator.finish(); // flags a truncated tail
+ * @endcode
+ *
+ * The accepted language, the error codes and their offsets match
+ * validate_utf8_with_errors run once on the concatenated input. Results depend
+ * only on the bytes fed to this instance: there is no cached or global state,
+ * so the same fixed sample gives the same result on repeated runs regardless
+ * of call ordering or of other validator instances.
+ *
+ * Cancelling a stream is simply abandoning (or reset())ing the validator:
+ * already validated prefixes are never replayed, because every chunk is
+ * consumed exactly once and only the in-flight sequence is retained.
+ */
+using utf8_streaming_validator =
+    scalar::utf8_streaming::utf8_streaming_validator;
+#endif // SIMDUTF_FEATURE_UTF8
 
 #if SIMDUTF_FEATURE_ASCII
 /**
