@@ -95,6 +95,11 @@ target_link_libraries(validate_utf8_with_errors_tests
   PUBLIC simdutf::tests::helpers
          simdutf::tests::reference)
 
+add_cpp_test(streaming_validate_utf8_tests)
+target_link_libraries(streaming_validate_utf8_tests
+  PUBLIC simdutf::tests::helpers
+         simdutf::tests::reference)
+
 add_cpp_test(validate_utf16le_basic_tests)
 target_link_libraries(validate_utf16le_basic_tests
   PUBLIC simdutf::tests::helpers

@@ -13,6 +13,9 @@ SIMDUTF_DISABLE_UNDESIRED_WARNINGS
 // Public API
 #include "simdutf/simdutf_version.h"
 #include "simdutf/implementation.h"
+// Stateful, chunk-at-a-time UTF-8 validation. Depends on the public types in
+// error.h and the span concept declared in implementation.h.
+#include "simdutf/utf8_streaming_validator.h"
 
 // Implementation-internal files (must be included before the implementations
 // themselves, to keep amalgamation working--otherwise, the first time a file is

@@ -593,7 +593,62 @@ simdutf_warn_unused result validate_utf8_with_errors(const char *buf, size_t len
  * four-byte sequences within it.
  */
 simdutf_warn_unused utf8_result validate_utf8_with_counts(const char *buf, size_t len) noexcept;
+```
 
+#### Chunk-at-a-time UTF-8 validation
+
+When UTF-8 input arrives in pieces (network frames, pipe reads, ring buffers), a multibyte character can be split across two chunks. Validating each chunk on its own then mistakes that split for a truncated encoding, and skipping the "failed" chunk can silently discard a genuine error. The stateful `simdutf::utf8_streaming_validator` carries the parser state of at most one multibyte sequence between calls, so validating the chunks gives exactly the same first error as calling `validate_utf8_with_errors` on their concatenation.
+
+It reports one of three locatable lifecycle states after every chunk and at `finish()`:
+
+- `utf8_stream_status::complete`: every byte seen so far belongs to a complete, well-formed sequence.
+- `utf8_stream_status::incomplete`: the stream ends inside a multibyte sequence. The partial sequence is held back (never counted as validated) and resumed with the next chunk.
+- `utf8_stream_status::error`: the first malformed subsequence was found. `first_result()` returns its code and absolute byte offset and is latched (it never changes on later chunks); parsing then resumes at the next complete boundary, so further chunks can still be fed and `latest_result()` exposes each subsequent error.
+
+A partial sequence at a boundary is never published: `validated_bytes()` advances only over complete sequences. All state lives in the instance, with no cache or global data, so two validators fed the same chunks return identical results.
+
+```cpp
+simdutf::utf8_streaming_validator validator;
+for (/* each incoming chunk */) {
+  simdutf::utf8_stream_status status = validator.process_chunk(chunk, chunk_size);
+  if (status == simdutf::utf8_stream_status::incomplete) {
+    continue; // a character straddles the boundary; nothing is published yet
+  }
+  if (status == simdutf::utf8_stream_status::error) {
+    simdutf::result first = validator.first_result();
+    std::cerr << simdutf::error_to_string(first.error)
+              << " at byte " << first.count << std::endl;
+    // feeding may continue; later valid characters are still accepted
+  }
+}
+if (validator.finish() == simdutf::utf8_stream_status::error) {
+  // the input truly ended in the middle of a sequence (error_code::TOO_SHORT)
+}
+```
+
+The validator is scalar and header-only (`simdutf/utf8_streaming_validator.h`, included by `simdutf.h`). Under C++23 it is `constexpr`-usable through the `std::span` overload of `process_chunk`; the `const char*` overload remains a runtime-only entry.
+
+```cpp
+/**
+ * Feeds one chunk and returns the lifecycle state after consuming it.
+ * The first error is latched and matches validate_utf8_with_errors on the
+ * whole stream regardless of where chunk boundaries fall.
+ */
+utf8_stream_status process_chunk(const char *chunk, size_t chunk_len) noexcept;
+
+/** Flushes the stream; reports a dangling multibyte sequence as TOO_SHORT. */
+utf8_stream_status finish() noexcept;
+
+size_t total_bytes() const noexcept;      // bytes presented so far
+size_t validated_bytes() const noexcept;  // complete, well-formed bytes only
+size_t held_bytes() const noexcept;       // bytes of the held partial sequence
+result first_result() const noexcept;     // stable first error (or SUCCESS)
+result latest_result() const noexcept;    // most recent outcome
+bool has_error() const noexcept;
+void reset() noexcept;                    // back to a freshly built instance
+```
+
+```cpp
 /**
  * Using native endianness; Validate the UTF-16 string.
  * This function may be best when you expect the input to be almost always valid.
