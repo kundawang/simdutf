@@ -1,0 +1,10 @@
+{
+  "run_id": "accept-run-3",
+  "status": "COMPLETE",
+  "implementations_checked": 4,
+  "sample_checks": 52,
+  "failure_count": 0,
+  "impl_names": ["icelake", "haswell", "westmere", "fallback"],
+  "failures": [
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "run_id": "svc-b",
+  "status": "COMPLETE",
+  "implementations": ["icelake", "haswell", "westmere", "fallback"],
+  "sample_checks": 52,
+  "failure_count": 0,
+  "failures": [
+  ]
+}
