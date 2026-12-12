@@ -211,6 +211,11 @@ target_link_libraries(convert_utf8_to_utf16be_with_errors_tests
   PUBLIC simdutf::tests::helpers
          simdutf::tests::reference)
 
+add_cpp_test(convert_utf8_to_utf16_capacity_tests)
+target_link_libraries(convert_utf8_to_utf16_capacity_tests
+  PUBLIC simdutf::tests::helpers
+         simdutf::tests::reference)
+
 add_cpp_test(convert_utf8_to_utf32_tests)
 target_link_libraries(convert_utf8_to_utf32_tests
   PUBLIC simdutf::tests::helpers

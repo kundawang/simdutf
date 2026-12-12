@@ -13,6 +13,9 @@ SIMDUTF_DISABLE_UNDESIRED_WARNINGS
 // Public API
 #include "simdutf/simdutf_version.h"
 #include "simdutf/implementation.h"
+// Capacity-bounded UTF-8 -> UTF-16 entry with complete/stopped/failed
+// lifecycle (the fixed-sample capacity contract).
+#include "simdutf/utf8_to_utf16_capacity.h"
 
 // Implementation-internal files (must be included before the implementations
 // themselves, to keep amalgamation working--otherwise, the first time a file is
